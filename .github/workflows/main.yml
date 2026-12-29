@@ -1600,11 +1600,12 @@ jobs:
           fi
 
       - name: Download NoMount metamodule
+        if: inputs.use_nomount
         uses: actions/download-artifact@v7
         with:
-          path: release-assets
-          pattern: "*NoMount-Metamodule*"
-          merge-multiple: false
+          path: release-assets/NoMount-Metamodule
+          pattern: "NoMount-Metamodule-*"
+          merge-multiple: true
 
       - name: Zip AnyKernel3 for Release
         run: |
