@@ -17,11 +17,11 @@ variant + inline keyboard JSON always ride along as the fallback.
   Every card carries a footer credit to them.
 
 Routing (topic IDs in the Wild Kernels Testing forum, editable in place):
-  build-android12-5-10 -> 3   (5.10.x-android12)
-  build-android13-5-10 -> 5   (5.10.x-android13)
-  build-android13-5-15 -> 7   (5.15.x-android13; shares the 5.15 topic)
-  build-android14-5-15 -> 7   (5.15.x-android14)
-  build-android14-6-1  -> 9   (6.1.x-android14)
+  build-android12-5-10 -> 5   (5.10.x-android12)
+  build-android13-5-10 -> 7   (5.10.x-android13)
+  build-android13-5-15 -> 9   (5.15.x-android13)
+  build-android14-5-15 -> 11  (5.15.x-android14)
+  build-android14-6-1  -> 3   (6.1.x-android14)
   build-android15-6-6  -> 13  (6.6.x-android15)
   build-android16-6-12 -> 15  (6.12.x-android16, incl. the lts sublevel)
   build-android17-6-18 -> 17  (6.18.x-android17, placeholder family)
@@ -44,14 +44,27 @@ import re
 import sys
 
 TOPICS = {
-    "build-android12-5-10": "3",
-    "build-android13-5-10": "5",
-    "build-android13-5-15": "7",
-    "build-android14-5-15": "9",
-    "build-android14-6-1": "11",
+    "build-android12-5-10": "5",
+    "build-android13-5-10": "7",
+    "build-android13-5-15": "9",
+    "build-android14-5-15": "11",
+    "build-android14-6-1": "3",
     "build-android15-6-6": "13",
     "build-android16-6-12": "15",
     "build-android17-6-18": "17",
+}
+
+# Optional per-family chat overrides. Families not listed post to --chat-id
+# (TELEGRAM_CHAT_ID); set one here when that family has its own Telegram chat.
+TARGET_CHATS = {
+    "build-android12-5-10": "-1005946413039",
+    "build-android13-5-10": "-1005946413039",
+    "build-android13-5-15": "-1005946413039",
+    "build-android14-5-15": "-1005946413039",
+    "build-android14-6-1": "-1005946413039",
+    "build-android15-6-6": "-1005946413039",
+    "build-android16-6-12": "-1005946413039",
+    "build-android17-6-18": "-1005946413039",
 }
 
 # build job id -> SUSFS branch variant (release-notes naming), used to pick
@@ -102,11 +115,11 @@ FLAVOR_MANAGERS = {
     "KernelSU": [("KernelSU_v*", None)],
     "KernelSU-Next": [("KernelSU_Next_v*", "spoofed"),
                       ("KernelSU_Next_v*spoofed*", None)],
-    # BakaSU ships a spoofed manager too (Spoofed-Manager-release in
-    # their Build Manager CI; our publish filter keeps the universal
-    # pair) - link it like KernelSU-Next's.
-    "BakaSU": [("BakaSU_v*", "spoofed"),
-               ("BakaSU_v*spoofed*", None)],
+    # BakaSU ships NO spoofed manager: its Build Manager publishes only
+    # Manager-release (5 per-ABI APKs, none spoofed) and no run in the repo's
+    # history has ever carried a spoofed artifact. One pattern, one link -
+    # a BakaSU_v*spoofed* entry here would silently match nothing.
+    "BakaSU": [("BakaSU_v*", None)],
 }
 
 # Manager-link flavor order (user request 2026-10-13): KernelSU first, then
@@ -262,7 +275,7 @@ def main() -> int:
 
     # Testing-release note (user request 2026-10-14): only a dispatch with
     # release_type == "Release" (or a real GitHub release event) is a final
-    # build; CI / Nightly / Pre-Release / schedule builds carry a flash
+    # build; CI / Pre-Release / schedule builds carry a flash
     # warning. RELEASE_TYPE arrives as env from the announce job
     # (github.event.inputs.release_type - empty on schedule/push).
     is_release = (args.event == "release"
@@ -275,6 +288,7 @@ def main() -> int:
                       "<i>Back up your data before flashing!</i>")
     for fam, e in sorted(fams.items()):
         topic = TOPICS.get(fam, FALLBACK_TOPIC)
+        chat = TARGET_CHATS.get(fam, args.chat_id)
         fname = FAMILY_NAMES.get(fam, fam)
         esc = html.escape
 
@@ -448,8 +462,8 @@ def main() -> int:
                 flines2.append("- SUSFS")
                 rlines2.append("- **SUSFS**")
         if "nomount" in feats_on and (c := os.environ.get("NOMOUNT_COMMIT", "")):
-            flines2.append(f"- NoMount <a href=\"{nomount_url}{c}\">{esc(c[:7])}</a>")
-            rlines2.append(f"- **NoMount**: [{c[:7]}]({nomount_url}{c})")
+            flines2.append(f"- NoMount (LKM) <a href=\"{nomount_url}{c}\">{esc(c[:7])}</a>")
+            rlines2.append(f"- **NoMount (LKM)**: [{c[:7]}]({nomount_url}{c})")
         if "bbg" in feats_on and (c := os.environ.get("KERNEL_PATCHES_COMMIT", "")):
             flines2.append(f"- Baseband Guard <a href=\"{bbg_url}{c}\">{esc(c[:7])}</a>")
             rlines2.append(f"- **Baseband Guard**: [{c[:7]}]({bbg_url}{c})")
@@ -619,7 +633,7 @@ def main() -> int:
         # a local Bot API 10.x server (rich tables + styled buttons) and falls
         # back to cloud sendMessage with HTML + reply_markup. It then builds
         # the combined testing-group card from the returned t.me links.
-        print(f"{args.chat_id}\t{topic}\t{fname}\t{rich}\t{msg}\t{buttons}", end="\x1e")
+        print(f"{chat}\t{topic}\t{fname}\t{rich}\t{msg}\t{buttons}", end="\x1e")
 
     return 0
 

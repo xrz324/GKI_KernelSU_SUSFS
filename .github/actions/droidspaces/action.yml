@@ -10,8 +10,8 @@ inputs:
   kernel_version:
     description: 'Kernel version (e.g., 6.6)'
     required: true
-  os_patch_level:
-    description: 'OS patch level (e.g., 2024-07)'
+  ack_release_month:
+    description: 'ACK release month (e.g., 2024-07)'
     required: true
   sublevel:
     description: 'Kernel sublevel'
@@ -77,67 +77,53 @@ runs:
           patch -p1 < 002.5.10_or_lower_use_android_abi_padding_for_posix_mqueue.patch
         fi
 
-    - name: Export IPC symbols for module linkage
+    - name: Keep stock anon dev numbering
+      # DroidSpaces enables DEVTMPFS/POSIX_MQUEUE on trees whose stock config
+      # lacks them; each new pseudo fs mounted at boot takes a low anon dev
+      # minor and shifts every fs after it (e.g. /proc 0:21 -> 0:22), which
+      # breaks Play Integrity. The patch gives flagged filesystems a minor in
+      # the high 2048-4095 range so everything else keeps its stock number.
       shell: bash
-      if: inputs.version == 'android16-6.12'
-      working-directory: ${{ github.workspace }}/kernel
+      working-directory: ${{ github.workspace }}/kernel/common
       run: |
-        echo >> "${{ github.workspace }}/kernel/common/ipc/namespace.c"
-        echo 'EXPORT_SYMBOL_GPL(put_ipc_ns);' >> "${{ github.workspace }}/kernel/common/ipc/namespace.c"
-        echo >> "${{ github.workspace }}/kernel/common/ipc/msgutil.c"
-        echo 'EXPORT_SYMBOL_GPL(init_ipc_ns);' >> "${{ github.workspace }}/kernel/common/ipc/msgutil.c"
+        set -euo pipefail
+        PATCH="${{ github.workspace }}/kernel_patches/common/droidspaces/fix_anon_dev_order_${{ inputs.kernel_version }}.patch"
+        if [ ! -f "$PATCH" ]; then
+          echo "[-] no anon-dev-order patch for kernel ${{ inputs.kernel_version }}; skipping"
+          exit 0
+        fi
+        echo "Keeping stock anon dev numbering"
+        patch -p1 --forward < "$PATCH"
+        # Only what Droidspaces adds moves: a filesystem stock already has keeps its number
+        defcfg="arch/arm64/configs/gki_defconfig"
+        if grep -qx 'CONFIG_POSIX_MQUEUE=y' "$defcfg"; then
+          sed -i 's/FS_USERNS_MOUNT | FS_ANON_DEV_HIGH,/FS_USERNS_MOUNT,/' ipc/mqueue.c
+        fi
+        if grep -qx 'CONFIG_DEVTMPFS=y' "$defcfg"; then
+          sed -i '/^\t\.fs_flags = FS_ANON_DEV_HIGH,$/d' drivers/base/devtmpfs.c
+        fi
 
-    - name: Enable Kernel Configs
-      uses: ./.github/actions/set-kernel-config
-      with:
-        # Full DroidSpaces support set, mirroring upstream's
-        # Documentation/resources/.../gki config list. Kept complete here rather
-        # than relying on the NET/misc actions, so a DS build is self-contained
-        # even when those features are switched off for a dispatch.
-        config_list: |
-          # IPC
-          CONFIG_SYSVIPC=y
-          CONFIG_POSIX_MQUEUE=y
+    - name: Export IPC symbols for module linkage
+      if: inputs.version == 'android16-6.12' || inputs.version == 'android17-6.18'
+      shell: bash
+      working-directory: ${{ github.workspace }}/kernel/common
+      run: |
+        python3 "${{ github.workspace }}/.github/scripts/binder_ipc_ns_exports.py" "$PWD"
 
-          # Namespaces
-          CONFIG_IPC_NS=y
-          CONFIG_PID_NS=y
-          # optional but recommended: docker's unsafe procfs check
-          CONFIG_USER_NS=y
-
-          # HW access
-          CONFIG_DEVTMPFS=y
-
-          # binfmt: running distro binaries out of the container
-          CONFIG_BINFMT_MISC=y
-          CONFIG_BINFMT_SCRIPT=y
-          CONFIG_BINFMT_ELF=y
-
-          # xattr / posix acl on tmpfs (NixOS)
-          CONFIG_TMPFS_POSIX_ACL=y
-          CONFIG_TMPFS_XATTR=y
-
-          # Networking: enhanced NAT support
-          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
-          CONFIG_IP6_NF_NAT=y
-          CONFIG_IP6_NF_TARGET_MASQUERADE=y
-          # macvlan mode (--net=macvlan); self-contained driver
-          CONFIG_MACVLAN=y
-
-          # UFW - reject target. Upstream's list says NETFILTER_XT_TARGET_REJECT,
-          # which no 5.10/5.15/6.1/6.6/6.12/6.18 tree declares: the iptables
-          # REJECT target is built by ipt_REJECT.o under IP_NF_TARGET_REJECT
-          # (net/ipv4/netfilter/Kconfig) and ip6t_REJECT.o under
-          # IP6_NF_TARGET_REJECT. The old name was a silent no-op - the defconfig
-          # gained a line Kconfig then dropped.
-          CONFIG_IP_NF_TARGET_REJECT=y
-          CONFIG_IP6_NF_TARGET_REJECT=y
-          CONFIG_NETFILTER_XT_TARGET_LOG=y
-          CONFIG_NETFILTER_XT_MATCH_RECENT=y
-
-          # fail2ban
-          CONFIG_IP_SET=y
-          CONFIG_IP_SET_HASH_IP=y
-          CONFIG_IP_SET_HASH_NET=y
-          CONFIG_NETFILTER_XT_SET=y
-
+    - name: Append the DS configs to the wild fragment
+      shell: bash
+      working-directory: ${{ github.workspace }}/kernel/common
+      run: |
+        set -euo pipefail
+        A="${{ github.workspace }}/.github/actions/droidspaces"
+        S="${{ github.workspace }}/.github/scripts/append_fragment.py"
+        python3 "$S" "$A/droidspaces_defconfig.fragment" --dest wild_defconfig.fragment --label droidspaces
+        # CONFIG_SYSVIPC is only free where task_struct can absorb it. On 6.18 that
+        # requires the SysV task-table port, which is disabled, so the IPC pair is
+        # appended everywhere else and skipped there - enabling it on 6.18 moved
+        # 6,388 exported-symbol CRCs (run 43743517821) and the ABI gate rejected it.
+        if [ "${{ inputs.version }}" = "android17-6.18" ]; then
+          echo "[-] 6.18: skipping the IPC fragment (SysV task-table port is disabled)"
+        else
+          python3 "$S" "$A/droidspaces-ipc.fragment" --dest wild_defconfig.fragment --label droidspaces-ipc
+        fi

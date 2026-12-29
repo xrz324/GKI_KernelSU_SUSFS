@@ -18,8 +18,8 @@ inputs:
   kernel_version:
     description: 'Kernel version (e.g., 6.6)'
     required: true
-  os_patch_level:
-    description: 'OS patch level (e.g., 2024-07)'
+  ack_release_month:
+    description: 'ACK release month (e.g., 2024-07)'
     required: true
   sublevel:
     description: 'Kernel sublevel'
@@ -42,21 +42,11 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # android17-6.18 has no upstream susfs4ksu branch (newest is
-        # gki-android16-6.12), so it runs a port of the 6.12 patch maintained in
-        # .github/actions/susfs/susfs618 - a materialised susfs4ksu tree that
-        # susfs-setup builds locally. Skipping the remote resolve here keeps a
-        # 6.18 dispatch from failing on an empty ref.
-        if [ "${{ inputs.version }}" = "android17-6.18" ]; then
-          echo "android17-6.18: no upstream SUSFS branch, using the local 6.12->6.18 port"
-          echo "commit=local-618" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-        # KernelSU-Next (next) always uses the latest susfs4ksu gki branch tip so
-        # SUSFS stays API-matched to the always-latest KernelSU-Next tree. All
-        # other roots (kernelsu, bakasu, finasu, sukisu-ultra) use the pinned
-        # verified SUSFS commit.
-        if [ "${{ inputs.root_flavor }}" = "next" ]; then
+        if [ "${{ inputs.root_flavor }}" = "next" ] && [ "${{ inputs.version }}" = "android17-6.18" ]; then
+          BRANCH="gki-android16-6.12"
+          SUSFS_COMMIT="$(git ls-remote https://gitlab.com/simonpunk/susfs4ksu.git "refs/heads/${BRANCH}" | cut -f1)"
+          echo "KernelSU-Next: resolving SUSFS at latest on ${BRANCH} -> ${SUSFS_COMMIT}"
+        elif [ "${{ inputs.root_flavor }}" = "next" ]; then
           BRANCH="gki-${{ inputs.android_version }}-${{ inputs.kernel_version }}"
           SUSFS_COMMIT="$(git ls-remote https://gitlab.com/simonpunk/susfs4ksu.git "refs/heads/${BRANCH}" | cut -f1)"
           echo "KernelSU-Next: resolving SUSFS at latest on ${BRANCH} -> ${SUSFS_COMMIT}"
@@ -84,13 +74,17 @@ runs:
       working-directory: ${{ github.workspace }}/kernel/KernelSU
       run: |
         set -euo pipefail
-        PATCH="${{ github.workspace }}/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
-        if [ ! -f "$PATCH" ]; then
-          echo "Missing 10_enable_susfs_for_ksu.patch at $PATCH" >&2
+        UPSTREAM="${{ github.workspace }}/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+        [ -f "$UPSTREAM" ] || { echo "Missing 10_enable_susfs_for_ksu.patch at $UPSTREAM" >&2; exit 1; }
+        echo "Applying SUSFS enable patch to KernelSU (tiann) checkout (kernel/KernelSU/kernel)"
+        patch -p1 --forward < "$UPSTREAM"
+        # A silently partial apply is the failure mode worth guarding: the
+        # kernel then builds without SUSFS hooks and only fails much later.
+        REJ="$(find . -name '*.rej' -print -quit)"
+        if [ -n "$REJ" ]; then
+          echo "ERROR: $UPSTREAM left rejects ($REJ)" >&2
           exit 1
         fi
-        echo "Applying SUSFS enable patch to KernelSU (tiann) checkout (kernel/KernelSU/kernel)"
-        patch -p1 < "$PATCH"
 
     - name: Pin FinaSU manager as the only trusted manager
       # FinaSU carries its own SUSFS kernel-side glue since 5b83330b
@@ -182,6 +176,8 @@ runs:
     - name: Enable SUSFS Kernel Configs
       if: inputs.enabled == 'true'
       uses: ./.github/actions/susfs-config
+      with:
+        version: ${{ inputs.version }}
 
     - name: Apply SUSFS Patches
       if: inputs.enabled == 'true'
@@ -189,13 +185,17 @@ runs:
       with:
         version: ${{ inputs.version }}
         sublevel: ${{ inputs.sublevel }}
-        os_patch_level: ${{ inputs.os_patch_level }}
+        ack_release_month: ${{ inputs.ack_release_month }}
 
     # (susfs-revert-patches removed 2026-10-27: its only live step rewrote
     # `goto show_pad;`, a line SUSFS stopped emitting in ef16cbc (2026-05-10);
     # the gated sources no longer contain it either, so the step was a no-op.)
 
     - name: Fix selinux_hide pointer-bool-conversion on 6.6+ (ALL branches)
+      # Not a SUSFS fix: selinux_hide.c ships in the root flavour's own tree, so this is
+      # needed whenever a root flavour is built, SUSFS or not. With no root there is no
+      # such file and the list below is empty - gated so that case is explicit.
+      if: inputs.root_flavor != '' && inputs.root_flavor != 'none'
       # Runs whether or not SUSFS patches were applied: every root flavor
       # compiles its own selinux_hide.c, and 6.6+ clang turns the bare
       # `if (fn)` forms into -Werror. The file list used to be fed from

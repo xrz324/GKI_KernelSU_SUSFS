@@ -14,7 +14,7 @@ inputs:
     required: true
   android_version:
     required: true
-  os_patch_level:
+  ack_release_month:
     required: true
   variant:
     required: false
@@ -45,7 +45,7 @@ runs:
       run: |
         SUMMARY_BASE="${{ inputs.file_name }}"
         if [ -z "${SUMMARY_BASE}" ]; then
-          SUMMARY_BASE="${{ inputs.kernel_version }}.${{ inputs.sublevel }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }}"
+          SUMMARY_BASE="${{ inputs.kernel_version }}.${{ inputs.sublevel }}-${{ inputs.android_version }}-${{ inputs.ack_release_month }}"
           VARIANT="${{ inputs.variant }}"
           if [ -n "${VARIANT}" ] && [ "${VARIANT}" != "Normal" ]; then
             SUMMARY_BASE="${SUMMARY_BASE}-${VARIANT}"
@@ -58,7 +58,7 @@ runs:
         echo "SUMMARY_BASE=${SUMMARY_BASE}" >> "$GITHUB_ENV"
 
         # NoMount is optional (nomount_commit input is always populated, so
-        # feature_set is the only reliable signal for whether it was built).
+        # feature_set is the only reliable signal for whether the metamodule was requested).
         NOMOUNT_ENABLED="false"
         if [ "${{ contains(inputs.feature_set, 'NoMount') || inputs.feature_set == 'All' }}" = "true" ]; then
           NOMOUNT_ENABLED="true"
@@ -105,7 +105,7 @@ runs:
           echo "| Metric | Value |"
           echo "|--------|-------|"
           echo "| **Status** | ${STATUS} |"
-          echo "| **Kernel** | ${{ inputs.kernel_version }}.${{ inputs.sublevel }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }} |"
+          echo "| **Kernel** | ${{ inputs.kernel_version }}.${{ inputs.sublevel }}-${{ inputs.android_version }}-${{ inputs.ack_release_month }} |"
           if [ -n "$KERNEL_VER_STR" ]; then
             echo "| **Version String** | \`${KERNEL_VER_STR}\` |"
           fi
@@ -117,7 +117,7 @@ runs:
           echo "| **Root Commit** | ${ROOT_SHA} |"
           echo "| **SUSFS Version** | ${SUSFS_VER} |"
           echo "| **SUSFS Commit** | ${SUSFS_SHA} |"
-          echo "| **NoMount Commit** | ${NOMOUNT_SHA} |"
+          echo "| **NoMount Metamodule Commit** | ${NOMOUNT_SHA} |"
           echo "| **Feature Set** | ${{ inputs.feature_set }} |"
           echo "| **Variant** | ${{ inputs.variant }} |"
           echo "| **Page Size** | ${{ inputs.page_size }} |"
